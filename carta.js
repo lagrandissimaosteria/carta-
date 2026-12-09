@@ -182,7 +182,7 @@ async function _fetchWinesRaw(){
 
 var _BOLLE=["Champagne","Champagne Rosè","Metodo Classico","Metodo Classico Rosato",
             "Rifermentato","Rifermentato Rosso","Rifermentato Rosato","Col Fondo",
-            "Colfondo","Ancestrale","Metodo Charmat","Sidro","Sidro di Pera",
+            "Colfondo","Ancestrale","Metodo Charmat","Charmat","Sidro","Sidro di Pera",
             "Petillant","Spumante","Bolle"];
 // ── FORMATI BOTTIGLIA ─────────────────────────────────────────────────────────
 // La 0,75 è la carta "normale". Tutto il resto (mezze, litro, magnum e oltre)
@@ -279,13 +279,54 @@ function _capVitigni(s){
   }).join(", ");
 }
 
+// ── CARTA BREVE: regole automatiche (scritte dal Cantina Manager) ───────────
+// Un vino e' in carta breve se e' scelto a mano (cartaBreve) oppure se rispetta
+// TUTTE le regole attive: prezzo carta da/a, giacenza minima, zone (regione o zona).
+// Stessa logica di carta-breve.js nel Cantina Manager.
+var _regoleBreve=null;
+function _numR(v){ var n=parseFloat(String(v==null?"":v).replace(",",".")); return isFinite(n)?n:0; }
+function _normR(s){ return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim(); }
+var _LISTE_R=["zone","produttori","nazioni","tipologie"]; // in ogni elenco basta un valore
+function _regoleAttive(r){ return !!r&&(_numR(r.prezzoMin)>0||_numR(r.prezzoMax)>0||_numR(r.giacenzaMin)>0||_LISTE_R.some(function(k){ return Array.isArray(r[k])&&r[k].length>0; })); }
+// d = {prezzo, giac, valori:{zone:[regione,zona], produttori:[...], nazioni:[...], tipologie:[...]}}
+function _rispettaRegole(r,d){
+if(!_regoleAttive(r)) return false;
+var pmin=_numR(r.prezzoMin), pmax=_numR(r.prezzoMax), gmin=_numR(r.giacenzaMin);
+if(pmin>0&&!(d.prezzo>=pmin)) return false;
+if(pmax>0&&!(d.prezzo>0&&d.prezzo<=pmax)) return false;
+if(gmin>0&&!(_numR(d.giac)>=gmin)) return false;
+for(var i=0;i<_LISTE_R.length;i++){
+var k=_LISTE_R[i], scelti=r[k];
+if(!Array.isArray(scelti)||!scelti.length) continue;
+var ok=scelti.map(_normR), vals=(d.valori&&d.valori[k])||[];
+if(!vals.some(function(x){ return x&&ok.indexOf(_normR(x))>-1; })) return false;
+}
+return true;
+}
+async function _fetchRegole(){
+try{
+if(!_useRestFallback && _sb){
+var r=await _sb.from("cm_carta").select("regole").eq("user_id",DB_USER);
+if(r.error||!r.data||!r.data.length) return null;
+return r.data[0].regole||null;
+}
+var url=SB_URL+"/rest/v1/cm_carta?select=regole&user_id=eq."+encodeURIComponent(_pgEsc(DB_USER));
+var resp=await fetch(url,{headers:{"apikey":SB_KEY,"Authorization":"Bearer "+SB_KEY,"Accept":"application/json"}});
+if(!resp.ok) return null;
+var rows=await resp.json();
+return (rows&&rows[0]&&rows[0].regole)||null;
+}catch(e){ return null; } // senza regole la carta breve resta come prima
+}
+
 // Varianti di scrittura della stessa regione ("Friuli Venezia-Giulia") non devono
 // aprire due intestazioni: si unificano sulla prima grafia incontrata.
 function _regKey(r){ return String(r||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z]+/g," ").trim(); }
 async function loadWines(){
   var _regCanon={};
   var wines=await _fetchWinesRaw();
+_regoleBreve=await _fetchRegole();
   wines=wines.filter(function(w){ return (w.giacenza||0)>0; });
+_hasBreve=_regoleAttive(_regoleBreve)||wines.some(function(w){ return !!w.cartaBreve; });
   var d={}; CAT_ORDER.forEach(function(t){ d[t]=[]; });
   wines.forEach(function(w){
     var rawTipo=w.tipologia||"Altro";
@@ -309,6 +350,8 @@ async function loadWines(){
     d[cat].push({
       id:w.id, n:nome, produttore:prod, annata:_annata(w.annata),
       inFresco:!!w.inFresco,
+breve:!!w.cartaBreve,
+_breveRegola:_rispettaRegole(_regoleBreve,{prezzo:pNum,giac:w.giacenza,valori:{zone:[w.regione,w.zona],produttori:[prod],nazioni:[_paese],tipologie:[rawTipo]}}),
       _in:_firstIn(w),
       p:pNum>0?"€ "+_fmtP(pNum):"",
       b:pCalice>0?"€ "+_fmtP(pCalice):"",
@@ -417,6 +460,7 @@ function _buildIdxById(){
   if(_sel.length!==before){ _saveSel(); _syncSel(false); }
 }
 
+var _hasBreve=false; // carta breve composta: scelte a mano o regole attive
 var MESCITA_MAX_PREZZO = parseFloat(_CFG.mescitaMax)||45; // soglia bottiglia vista mescita
 
 // ── MACRO-FILTRO PER VISTA ────────────────────────────────────────────────────
@@ -425,6 +469,9 @@ function _getViewFilteredWines(cat){
   if(cat==='Sfuso') return wines.filter(function(w){ return w.prezzo_quartino>0||w.prezzo_calice>0; });
   if(currentView==='calice') return wines.filter(function(w){ return w.prezzo_calice>0; });
   if(currentView==='mescita'){
+// Carta breve componibile: se in cantina sono state scelte delle referenze,
+// si mostrano quelle (a prescindere dal prezzo); altrimenti il tetto di prezzo.
+if(_hasBreve) return wines.filter(function(w){ return (w.breve||w._breveRegola)&&!w._calOnly; });
     // Il tetto è tarato sulla bottiglia da 0,75: applicarlo ai grandi formati
     // azzererebbe la sezione per costruzione, non per assenza di etichette.
     if(cat==='AltriFormati') return wines.filter(function(w){ return w.prezzo_carta>0; });
@@ -700,7 +747,7 @@ function _buildRefRow(w,zona,mode){
   if(zona)      meta.push(esc(zona));
   return "<div class='ref' data-id='"+id+"'>"
     +"<div class='ref-main'>"
-    +  "<div class='ref-nome'>"+esc(w.n)+(w.annata?" <span class='w-annata'>"+esc(w.annata)+"</span>":"")+_fresco(w)+_novita(w)
+    +  "<div class='ref-nome'>"+esc(w.n)+(w.annata?" <span class='w-annata'>"+esc(w.annata)+"</span>":"")+_fresco(w)+(mode==="calice"?"":_novita(w))
     +    (w.formato?" <span class='w-formato'>"+esc(_fmtNome(w.formato))+"</span>":"")+"</div>"
     +  (meta.length?"<div class='ref-meta'>"+meta.join("<span class='w-sep'> · </span>")+"</div>":"")
     +"</div>"

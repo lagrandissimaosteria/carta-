@@ -475,6 +475,7 @@ body.has-sel .sel-fab{display:flex}
 .festa svg{flex:none;width:58px;height:auto}
 .festa-tit{font-size:20px;font-weight:800;font-stretch:125%;line-height:1.15}
 .festa-txt{margin-top:6px;font-size:15px;color:var(--inch-2)}
+body.festa-sola #chipnav,body.festa-sola .tools,body.festa-sola #wine-list,body.festa-sola .filter-fab{display:none!important}
 @media(max-width:380px){.chip{font-size:12px}.chip b{display:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -540,7 +541,7 @@ body.has-sel .sel-fab{display:flex}
         </svg>
         <div>
           <p class="festa-tit">La selezione della sommelier</p>
-          <p class="festa-txt">Questa sera al calice.<br>Buone feste!</p>
+          <p class="festa-txt">Questa sera al calice: chiedi in sala vini e prezzi.<br>Buone feste!</p>
         </div>
       </div>
       <nav class="chipnav" id="chipnav" aria-label="Tipologie"></nav>
@@ -590,10 +591,18 @@ body.has-sel .sel-fab{display:flex}
 <script src="vendor/supabase.js?v=2.117.3"></script>
 <script src="carta.js?v=20261209breve"></script>
 <script>
-// Messaggio di festa: solo in "Al calice", solo la sera del 23/12/2026.
+// Sera del 23/12/2026: in "Al calice" resta solo il messaggio, e i prezzi al calice
+// spariscono anche da carta breve, cantina e schede. Dopo FINE torna tutto da solo.
 (function(){
   var FINE=Date.parse("2026-12-24T05:00:00+01:00"), el=document.getElementById("festa"), base=applyFilters;
-  function mostra(){ el.hidden=!(currentView==="calice"&&Date.now()<FINE); }
+  function mostra(){
+    var sera=Date.now()<FINE, sola=sera&&currentView==="calice";
+    el.hidden=!sola; document.body.classList.toggle("festa-sola",sola);
+    if(sera&&db) Object.keys(db).forEach(function(c){
+      db[c]=(db[c]||[]).filter(function(w){ return !w._calOnly; });
+      db[c].forEach(function(w){ w.b=""; w.prezzo_calice=0; });
+    });
+  }
   applyFilters=function(){ mostra(); return base.apply(this,arguments); };
   mostra();
 })();
